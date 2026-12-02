@@ -718,7 +718,9 @@ TEST_F(TestVideoDatabase, AMoviesAssetsListAsTheAssetsUnderTheMoviesTitle)
               item->GetPath().find("videodb://movies/titles/" + std::to_string(asset.m_iFileId)))
         << item->GetPath();
     if (asset.m_iFileId == idExtended)
+    {
       EXPECT_EQ("Extended", item->GetLabel());
+    }
   }
 }
 
@@ -840,6 +842,48 @@ TEST_F(TestVideoDatabase, AMusicVideoListedIsItsIdAndAnArtistsListIsTitledWithTh
   ASSERT_TRUE(m_db.GetMusicVideosByWhere(url.ToString(), CDatabase::Filter(), byArtist));
   ASSERT_EQ(1, byArtist.Size());
   EXPECT_EQ("Singer", byArtist.GetProperty(KODI::ITEM::PROPERTY::CUSTOM_TITLE).asString());
+}
+
+TEST_F(TestVideoDatabase, AnItemOfABrowseListingIsOfTheKindBrowsedBy)
+{
+  CVideoInfoTag movie{Tag("/videos/film.mkv")};
+  movie.SetGenre({"Drama"});
+  movie.SetCountry({"France"});
+  movie.SetStudio({"Studio"});
+  movie.SetTags({"Favourite"});
+  movie.SetDirector({"Jane Director"});
+  movie.SetWritingCredits({"Joe Writer"});
+  SActorInfo actor;
+  actor.strName = "Ann Actor";
+  movie.m_cast = {actor};
+  ASSERT_GT(m_db.SetDetailsForMovie(movie, KODI::ART::Artwork{}), 0);
+
+  struct Browse
+  {
+    bool (CVideoDatabase::*nav)(
+        const std::string&, CFileItemList&, VideoDbContentType, const CDatabase::Filter&, bool);
+    std::string path;
+    KODI::MEDIA::TYPE kind;
+    std::string type;
+  };
+  using enum KODI::MEDIA::TYPE;
+  for (const auto& [nav, path, kind, type] : std::vector<Browse>{
+           {&CVideoDatabase::GetGenresNav, "videodb://movies/genres/", GENRE, "genre"},
+           {&CVideoDatabase::GetCountriesNav, "videodb://movies/countries/", COUNTRY, "country"},
+           {&CVideoDatabase::GetStudiosNav, "videodb://movies/studios/", STUDIO, "studio"},
+           {&CVideoDatabase::GetTagsNav, "videodb://movies/tags/", TAG, "tag"},
+           {&CVideoDatabase::GetActorsNav, "videodb://movies/actors/", ACTOR, "actor"},
+           {&CVideoDatabase::GetDirectorsNav, "videodb://movies/directors/", DIRECTOR, "director"},
+           {&CVideoDatabase::GetWritersNav, "videodb://movies/", WRITER, "writer"},
+       })
+  {
+    CFileItemList items;
+    ASSERT_TRUE((m_db.*nav)(path, items, VideoDbContentType::MOVIES, CDatabase::Filter(), false))
+        << type;
+    ASSERT_EQ(1, items.Size()) << type;
+    EXPECT_EQ(kind, items[0]->GetVideoInfoTag()->GetMediaType()) << type;
+    EXPECT_EQ(type, items[0]->GetVideoInfoTag()->m_type);
+  }
 }
 
 TEST_F(TestVideoDatabase, AListingsTotalCountsEveryMatchNotOnlyThoseItsLimitReturns)
@@ -2305,6 +2349,18 @@ TEST_F(TestPlayStateAnnouncements, UpdatingTheLastPlayedDateAnnouncesNoPlayCount
   ASSERT_TRUE(m_db.UpdateLastPlayed(film).IsValid());
 
   EXPECT_TRUE(m_announcements->Files().empty());
+}
+
+// UPnP refreshes its containers from an update's type and id, not from its item
+TEST_F(TestPlayStateAnnouncements, APlayCountUpdateNamesTheItemsTypeAndId)
+{
+  CFileItem film{"/movies/film.mkv", false};
+  film.GetVideoInfoTag()->SetMediaType(KODI::MEDIA::TYPE::MOVIE);
+  film.GetVideoInfoTag()->m_iDbId = 7;
+
+  ASSERT_TRUE(m_db.SetPlayCount(film, 1).IsValid());
+
+  EXPECT_EQ(1, m_announcements->CountUpdated(KODI::MEDIA::TYPE::MOVIE, 7));
 }
 
 // Writes made later on the connection would otherwise never be committed
