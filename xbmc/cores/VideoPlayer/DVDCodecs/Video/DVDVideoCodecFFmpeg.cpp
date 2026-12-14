@@ -22,8 +22,8 @@
 #include "settings/AdvancedSettings.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
+#include "utils/BitStream/DolbyVisionRpu.h"
 #include "utils/CPUInfo.h"
-#include "utils/DolbyVisionRpu.h"
 #include "utils/StringUtils.h"
 #include "utils/XTimeUtils.h"
 #include "utils/log.h"
@@ -326,7 +326,7 @@ CDVDVideoCodecFFmpeg::CDVDVideoCodecFFmpeg(CProcessInfo& processInfo)
     m_videoBufferPool(std::make_shared<CVideoBufferPoolFFmpeg>())
 #ifdef HAVE_LIBPOSTPROC
     ,
-    m_postProc(std::make_unique<CDVDVideoPPFFmpeg>(processInfo))
+    m_postProc(std::make_unique<CDVDVideoPPFFmpeg>())
 #endif
 {
   m_decoderState = STATE_NONE;

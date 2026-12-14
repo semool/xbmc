@@ -77,6 +77,24 @@ public:
   virtual bool SupportsHdr() const { return false; }
 
   /*!
+   * \brief Whether the shader preset is still to be tried
+   */
+  bool ShaderPresetPending() const
+  {
+    return m_bShadersNeedUpdate && !m_renderSettings.VideoSettings().GetShaderPreset().empty();
+  }
+
+  /*!
+   * \brief Whether the shader preset was tried and couldn't be used, leaving the
+   * plain picture
+   */
+  bool ShaderPresetFailed() const
+  {
+    return !m_bShadersNeedUpdate && !m_bUseShaderPreset &&
+           !m_renderSettings.VideoSettings().GetShaderPreset().empty();
+  }
+
+  /*!
    * \brief Draw for an HDR10 output, at the given luminance in nits
    *
    * \param paperWhite, peak The luminance of ordinary colours and of the
@@ -87,6 +105,23 @@ public:
     m_hdrPaperWhite = paperWhite;
     m_hdrPeak = peak;
   }
+
+  /*!
+   * \brief Draw the game inside a bezel's window, where the bezel frames it well
+   *
+   * \param window The window on screen, or an empty rectangle for no bezel
+   */
+  void SetBezelWindow(const CRect& window) { m_bezelWindow = window; }
+
+  /*!
+   * \brief Work out where the current frame goes without drawing it
+   */
+  void UpdateRenderArea();
+
+  /*!
+   * \brief True if the current frame goes inside the bezel's window
+   */
+  bool IsBezelShown() const { return m_bezelShown; }
 
   // Rendering properties
   bool IsVisible() const;
@@ -136,6 +171,8 @@ protected:
   ViewportCoordinates m_rotatedDestCoords{};
   unsigned int m_hdrPaperWhite{0};
   unsigned int m_hdrPeak{0}; // 0 for SDR
+  CRect m_bezelWindow;
+  bool m_bezelShown{false};
 
   // Video shaders
   void UpdateShaders();
