@@ -342,6 +342,12 @@ CFileItem::CFileItem(const CFileItem& item) : CGUIListItem(item)
   *this = item;
 }
 
+CFileItem::CFileItem(const CFileItem& item, std::string_view path) : CFileItem(item)
+{
+  m_strPath = path;
+  m_urlPathValid.store(false, std::memory_order_release);
+}
+
 CFileItem::CFileItem(const CGUIListItem& item) : CGUIListItem(item)
 {
   FillInMimeType(false);
@@ -1561,7 +1567,12 @@ void CFileItem::SetFromVideoInfoTag(const CVideoInfoTag &video)
 {
   if (!video.m_strTitle.empty())
     SetLabel(video.m_strTitle);
-  if (video.m_strFileNameAndPath.empty())
+  if (!m_strPath.empty())
+  {
+    if (!video.m_strFileNameAndPath.empty())
+      SetDynPath(video.m_strFileNameAndPath);
+  }
+  else if (video.m_strFileNameAndPath.empty())
   {
     std::string videoPath = video.m_strPath;
     URIUtils::AddSlashAtEnd(videoPath);

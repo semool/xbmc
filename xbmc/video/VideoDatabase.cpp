@@ -140,10 +140,8 @@ const char* NavTableOf(MEDIA::TYPE kind)
 // The file a play count is kept for, as SetPlayCount and AddFile find it
 std::string PlayCountFileOf(const CFileItem& item)
 {
-  if (const std::string original{
-          item.GetProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL).asString()};
-      URIUtils::IsPlugin(original))
-    return original;
+  if (URIUtils::IsPlugin(item.GetPath()))
+    return item.GetPath();
   if (CUtil::UseDynPathForAddOrUpdate(item))
     return item.GetDynPath();
   if (IsVideoDb(item) && item.HasVideoInfoTag())
@@ -3797,6 +3795,16 @@ int CVideoDatabase::SetFileForMedia(const std::string& fileAndPath,
   }
 }
 
+void CVideoDatabase::MoveFileRows(const char* table, int oldIdFile, int newIdFile)
+{
+  // A new file with rows keeps them, eg. the settings just stored for a played disc playlist.
+  // The old file's go with it in DeleteFile(). MySQL reads the table being updated only through a
+  // derived table (error 1093), which DISTINCT keeps it from merging back into the UPDATE
+  m_pDS->exec(PrepareSQL("UPDATE %s SET idFile=%i WHERE idFile=%i AND NOT EXISTS (SELECT 1 FROM "
+                         "(SELECT DISTINCT idFile FROM %s WHERE idFile=%i) AS newFile)",
+                         table, newIdFile, oldIdFile, table, newIdFile));
+}
+
 int CVideoDatabase::SetFileForEpisode(const std::string& fileAndPath,
                                       int idEpisode,
                                       int oldIdFile,
@@ -3814,7 +3822,7 @@ int CVideoDatabase::SetFileForEpisode(const std::string& fileAndPath,
   {
     m_pDS->exec(
         PrepareSQL("UPDATE episode SET idFile=%i WHERE idEpisode=%i", newIdFile, idEpisode));
-    m_pDS->exec(PrepareSQL("UPDATE settings SET idFile=%i WHERE idFile=%i", newIdFile, oldIdFile));
+    MoveFileRows("settings", oldIdFile, newIdFile);
     return DeleteFile(oldIdFile) ? newIdFile : -1;
   }
   catch (...)
@@ -3864,12 +3872,8 @@ int CVideoDatabase::SetFileForMovie(const std::string& fileAndPath,
     m_pDS->exec(
         PrepareSQL("UPDATE art SET media_id=%i WHERE media_id=%i AND media_type='videoversion'",
                    newIdFile, oldIdFile));
-    m_pDS->exec(
-        PrepareSQL("UPDATE streamdetails SET idFile=%i WHERE idFile=%i AND NOT EXISTS (SELECT 1 "
-                   "FROM streamdetails WHERE idFile=%i)",
-                   newIdFile, oldIdFile, newIdFile));
-    m_pDS->exec(PrepareSQL("UPDATE settings SET idFile=%i WHERE idFile=%i", newIdFile, oldIdFile));
-
+    MoveFileRows("streamdetails", oldIdFile, newIdFile);
+    MoveFileRows("settings", oldIdFile, newIdFile);
     return DeleteFile(oldIdFile) ? newIdFile : -1;
   }
   catch (...)
@@ -3892,11 +3896,8 @@ int CVideoDatabase::SetFileForUnknown(const std::string& fileAndPath, int oldIdF
 
   try
   {
-    m_pDS->exec(
-        PrepareSQL("UPDATE streamdetails SET idFile=%i WHERE idFile=%i AND NOT EXISTS (SELECT 1 "
-                   "FROM streamdetails WHERE idFile=%i)",
-                   newIdFile, oldIdFile, newIdFile));
-    m_pDS->exec(PrepareSQL("UPDATE settings SET idFile=%i WHERE idFile=%i", newIdFile, oldIdFile));
+    MoveFileRows("streamdetails", oldIdFile, newIdFile);
+    MoveFileRows("settings", oldIdFile, newIdFile);
 
     return DeleteFile(oldIdFile) ? newIdFile : -1;
   }
@@ -7781,16 +7782,7 @@ CDateTime CVideoDatabase::SetPlayCount(const CFileItem& item, int count, const C
 
 CDateTime CVideoDatabase::WritePlayCount(const CFileItem& item, int count, const CDateTime& date)
 {
-  int id{-1};
-  if (item.HasProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL) &&
-      URIUtils::IsPlugin(item.GetProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL).asString()))
-  {
-    CFileItem item2(item);
-    item2.SetPath(item.GetProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL).asString());
-    id = AddFile(item2);
-  }
-  else
-    id = AddFile(item);
+  const int id{AddFile(item)};
   if (id < 0)
     return {};
 
@@ -11209,7 +11201,7 @@ void CVideoDatabase::GetMusicVideoDirectorsByName(const std::string& strSearch, 
       std::string strDir = StringUtils::Format("{}/", m_pDS->fv(0).get_asInt());
       auto pItem = std::make_shared<CFileItem>(m_pDS->fv(1).get_asString());
 
-      pItem->SetPath(VIDEO::DB_PATH::MUSICVIDEO_ALBUMS + strDir);
+      pItem->SetPath(VIDEO::DB_PATH::MUSICVIDEO_DIRECTORS + strDir);
       pItem->SetFolder(true);
       items.Add(std::move(pItem));
       m_pDS->next();
@@ -15555,15 +15547,14 @@ std::vector<std::string> CVideoDatabase::GetUsedImages(
     if (CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(
             CSettings::SETTING_MYVIDEOS_EXTRACTCHAPTERTHUMBS))
     {
-      std::vector<std::string> foundVideoFiles;
+      std::unordered_set<std::string> foundVideoFiles;
       for (const auto& image : imagesToCheck)
       {
         auto imageFile = IMAGE_FILES::CImageFileURL(image);
         if (imageFile.GetSpecialType() == "video" && !imageFile.GetOption("chapter").empty())
         {
           const auto& target = imageFile.GetTargetFile();
-          const auto quickFind = std::ranges::find(foundVideoFiles, target);
-          if (quickFind != foundVideoFiles.end())
+          if (foundVideoFiles.contains(target))
           {
             result.emplace_back(image);
           }
@@ -15573,7 +15564,7 @@ std::vector<std::string> CVideoDatabase::GetUsedImages(
             if (fileId != -1)
             {
               result.emplace_back(image);
-              foundVideoFiles.emplace_back(target);
+              foundVideoFiles.emplace(target);
             }
           }
         }

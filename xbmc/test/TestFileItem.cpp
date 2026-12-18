@@ -1091,6 +1091,21 @@ TEST(TestFileItem, MergeInfoKeepsAResolvedDynPath)
   EXPECT_EQ("/resolved/real-stream.mkv", target.GetDynPath());
 }
 
+TEST(TestFileItem, SetFromVideoInfoTagKeepsThePathOfAnItem)
+{
+  CVideoInfoTag tag;
+  tag.m_strFileNameAndPath = "/movies/movie.mkv";
+
+  CFileItem item{"videodb://movies/titles/1", false};
+  item.SetFromVideoInfoTag(tag);
+  EXPECT_EQ("videodb://movies/titles/1", item.GetPath());
+  EXPECT_EQ("/movies/movie.mkv", item.GetDynPath());
+
+  const CFileItem newItem{tag};
+  EXPECT_EQ("/movies/movie.mkv", newItem.GetPath());
+  EXPECT_FALSE(newItem.IsFolder());
+}
+
 TEST(TestFileItem, GetSubtitleAnchorPathUsesDynPathForRegularFiles)
 {
   CFileItem item;
@@ -1154,6 +1169,22 @@ TEST(TestFileItem, TestAssignment)
   EXPECT_EQ("My Item Label", item.GetLabel());
   EXPECT_EQ("/local/path/file.txt", item.GetURL().Get());
   EXPECT_EQ("/local/path/file.txt", item.GetDynURL().Get());
+}
+
+TEST(TestFileItem, CopyUnderAnotherPath)
+{
+  CFileItem item("Movie");
+  item.SetPath("videodb://movies/titles/1");
+  item.SetDynPath("/movies/movie.mkv");
+  item.GetVideoInfoTag()->m_strTitle = "Movie";
+
+  const CFileItem copy{item, "/movies/movie.mkv"};
+
+  EXPECT_EQ("/movies/movie.mkv", copy.GetURL().Get());
+  EXPECT_EQ("/movies/movie.mkv", copy.GetDynPath());
+  EXPECT_EQ("Movie", copy.GetLabel());
+  EXPECT_EQ("Movie", copy.GetVideoInfoTag()->m_strTitle);
+  EXPECT_EQ("videodb://movies/titles/1", item.GetPath());
 }
 
 TEST(TestFileItem, MimeType)
@@ -1294,6 +1325,26 @@ TEST(TestFileItemList, StackRecordsWhatItsPartsAre)
 
   // a change to the first part is of course seen as well
   EXPECT_NE(digestOf(middle, 100, older, 100), stack);
+}
+
+TEST(TestFileItemList, StackKeepsThePathsOfItsParts)
+{
+  CFileItemList items(R"(D:\Movies\)");
+  for (const char* name : {"movie_part1", "movie_part2"})
+  {
+    auto item{std::make_shared<CFileItem>(std::string{R"(D:\Movies\)"} + name + R"(\VIDEO_TS.IFO)",
+                                          false)};
+    item->SetLabel(name);
+    items.Add(std::move(item));
+  }
+  const auto firstPart{items[0]};
+  const std::string firstPath{firstPart->GetPath()};
+
+  items.Stack();
+
+  ASSERT_EQ(1, items.Size());
+  EXPECT_TRUE(URIUtils::IsStack(items[0]->GetPath()));
+  EXPECT_EQ(firstPath, firstPart->GetPath());
 }
 
 TEST(TestFileItemList, StackSkipsUnchangedFolders)
