@@ -738,6 +738,17 @@ int CSelectionStreams::CountTypeOfSource(StreamType type, StreamSource source) c
     [&](const SelectionStream& stream) {return (stream.type == type) && (stream.source == source);});
 }
 
+bool CSelectionStreams::Matches(StreamType type,
+                                StreamSource source,
+                                const std::vector<CDemuxStream*>& streams) const
+{
+  // Stream ids are unique, so equal counts and each stream found mean the same streams
+  const auto contains = [&](const CDemuxStream* stream)
+  { return Contains(type, source, stream->demuxerId, stream->uniqueId); };
+  return std::cmp_equal(streams.size(), CountTypeOfSource(type, source)) &&
+         std::ranges::all_of(streams, contains);
+}
+
 int CSelectionStreams::CountType(StreamType type) const
 {
   return std::count_if(m_Streams.begin(), m_Streams.end(),
@@ -1482,6 +1493,8 @@ void CVideoPlayer::Prepare()
   m_offset_pts = 0;
   m_CurrentAudio.lastdts = DVD_NOPTS_VALUE;
   m_CurrentVideo.lastdts = DVD_NOPTS_VALUE;
+  m_CurrentAudio.dispTime = 0;
+  m_CurrentVideo.dispTime = 0;
 
   IPlayerCallback *cb = &m_callback;
   CFileItem fileItem = m_item;
@@ -1743,31 +1756,27 @@ void CVideoPlayer::Process()
     UpdatePlayState(200);
 
     // make sure we run subtitle process here
-    m_VideoPlayerSubtitle->Process(m_clock.GetClock() + m_State.time_offset - m_VideoPlayerVideo->GetSubtitleDelay(), m_State.time_offset);
+    if (m_VideoPlayerSubtitle->HasFileParser())
+    {
+      m_VideoPlayerSubtitle->Process(m_clock.GetClock() + m_State.time_offset -
+                                         m_VideoPlayerVideo->GetSubtitleDelay(),
+                                     m_State.time_offset);
+    }
 
     // tell demuxer if we want to fill buffers
-    if (m_demuxerSpeed != DVD_PLAYSPEED_PAUSE)
+    if (m_demuxerSpeed != DVD_PLAYSPEED_PAUSE && m_pDemuxer && m_pInputStream->GetIDemux())
     {
-      int audioLevel = 90;
-      int videoLevel = 90;
-      bool fillBuffer = false;
-      if (m_CurrentAudio.id >= 0)
-        audioLevel = m_VideoPlayerAudio->GetLevel();
-      if (m_CurrentVideo.id >= 0)
-        videoLevel = m_processInfo->GetLevelVQ();
-      if (videoLevel < 85 && audioLevel < 85)
-      {
-        fillBuffer = true;
-      }
-      if (m_pDemuxer)
-        m_pDemuxer->FillBuffer(fillBuffer);
+      const bool fillBuffer = m_CurrentAudio.id >= 0 && m_CurrentVideo.id >= 0 &&
+                              m_processInfo->GetLevelVQ() < 85 &&
+                              m_VideoPlayerAudio->GetLevel() < 85;
+      m_pDemuxer->FillBuffer(fillBuffer);
     }
 
     // If the queues are full, no need to read more, unless the full queue belongs
     // to a stream that replays: its replayed packets are dropped and never reach it
-    if ((!m_VideoPlayerAudio->AcceptsData() && m_CurrentAudio.id >= 0 &&
-         !m_CurrentAudio.replaying) ||
-        (!m_VideoPlayerVideo->AcceptsData() && m_CurrentVideo.id >= 0 && !m_CurrentVideo.replaying))
+    if ((m_CurrentAudio.id >= 0 && !m_CurrentAudio.replaying &&
+         !m_VideoPlayerAudio->AcceptsData()) ||
+        (m_CurrentVideo.id >= 0 && !m_CurrentVideo.replaying && !m_VideoPlayerVideo->AcceptsData()))
     {
       if (m_playSpeed == DVD_PLAYSPEED_PAUSE &&
           m_demuxerSpeed != DVD_PLAYSPEED_PAUSE)
@@ -1834,7 +1843,7 @@ void CVideoPlayer::Process()
       }
 
       // check for a still frame state
-      if (std::shared_ptr<CDVDInputStream::IMenus> pStream = std::dynamic_pointer_cast<CDVDInputStream::IMenus>(m_pInputStream))
+      if (auto* pStream = m_pInputStream->GetIMenus())
       {
         // stills will be skipped
         if(m_dvd.state == DVDSTATE_STILL)
@@ -1934,9 +1943,10 @@ void CVideoPlayer::Process()
     CheckBetterStream(m_CurrentAudioID3, pStream);
 
     // demux video stream
-    if (CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(CSettings::SETTING_SUBTITLES_PARSECAPTIONS) && CheckIsCurrent(m_CurrentVideo, pStream, pPacket))
+    if (m_pCCDemuxer && CheckIsCurrent(m_CurrentVideo, pStream, pPacket))
     {
-      if (m_pCCDemuxer)
+      if (CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(
+              CSettings::SETTING_SUBTITLES_PARSECAPTIONS))
       {
         bool first = true;
         while (!m_bAbortRequest)
@@ -1946,8 +1956,9 @@ void CVideoPlayer::Process()
             break;
 
           first = false;
-          if (m_pCCDemuxer->GetNrOfStreams() !=
-              m_SelectionStreams.CountTypeOfSource(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX))
+          // The number alone misses the 708 stream replacing the 608 one in a single read
+          if (!m_SelectionStreams.Matches(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX,
+                                          m_pCCDemuxer->GetStreams()))
           {
             m_SelectionStreams.Clear(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX);
             m_SelectionStreams.Update(NULL, m_pCCDemuxer.get(), "");
@@ -1965,7 +1976,7 @@ void CVideoPlayer::Process()
 
     if (IsInMenuInternal())
     {
-      if (std::shared_ptr<CDVDInputStream::IMenus> menu = std::dynamic_pointer_cast<CDVDInputStream::IMenus>(m_pInputStream))
+      if (auto* menu = m_pInputStream->GetIMenus())
       {
         double correction = menu->GetTimeStampCorrection();
         if (pPacket->dts != DVD_NOPTS_VALUE && pPacket->dts > correction)
@@ -4715,7 +4726,8 @@ bool CVideoPlayer::OpenStream(CCurrentStream& current, int64_t demuxerId, int iS
           !CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenVideo())
       {
         auto& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
-        gfx.SetFullScreenVideo(true);
+        // Not waited for past CloseFile(), as in OpenVideoStream()
+        gfx.SetFullScreenVideo(true, &GetStopEvent());
         const CRect view = gfx.GetViewWindow();
         CLog::Log(LOGDEBUG,
                   "CVideoPlayer::OpenStream: m_bFullScreenVideo set pre-Configure, "
@@ -5245,6 +5257,11 @@ int CVideoPlayer::OnDiscNavResult(void* pData, int iMessage)
     {
       bool enable = (*static_cast<int*>(pData) != 0);
       m_VideoPlayerVideo->EnableSubtitle(enable);
+      // Kept with the menu's stream choices (see UpdateContentState), so that the disc played
+      // without its menu shows what the menu chose
+      if (std::static_pointer_cast<CDVDInputStreamBluray>(m_pInputStream)->GetSupportedMenuType() ==
+          MenuType::NATIVE)
+        m_processInfo->GetVideoSettingsLocked().SetSubtitleVisible(enable);
     }
     break;
     case BD_EVENT_STILL_TIME:
@@ -5728,7 +5745,7 @@ bool CVideoPlayer::OnAction(const CAction &action)
 
 bool CVideoPlayer::IsInMenuInternal() const
 {
-  std::shared_ptr<CDVDInputStream::IMenus> pStream = std::dynamic_pointer_cast<CDVDInputStream::IMenus>(m_pInputStream);
+  auto* pStream = m_pInputStream ? m_pInputStream->GetIMenus() : nullptr;
   if (pStream)
   {
     if (m_dvd.state == DVDSTATE_STILL)
@@ -6368,7 +6385,8 @@ void CVideoPlayer::UpdatePlayState(double timeout)
   }
   else
   {
-    state.canseek = true;
+    // A seek that fails moves the time all the same
+    state.canseek = !m_pDemuxer || m_pDemuxer->CanSeek();
     state.canpause = true;
   }
 
@@ -7078,7 +7096,7 @@ void CVideoPlayer::NotifySubtitleUpdate(int flags)
       contentEntry["codec"] = info.codecDesc;
       contentEntry["isdefault"] = (info.flags & StreamFlags::FLAG_DEFAULT) != 0;
       contentEntry["isforced"] = (info.flags & StreamFlags::FLAG_FORCED) != 0;
-      contentEntry["isimpaired"] = (info.flags & StreamFlags::FLAG_VISUAL_IMPAIRED) != 0;
+      contentEntry["isimpaired"] = (info.flags & StreamFlags::FLAG_HEARING_IMPAIRED) != 0;
       contentEntry["language"] = info.language.ToString();
       contentEntry["name"] = info.name;
       changed.currentSubtitle = contentEntry;
@@ -7100,7 +7118,7 @@ void CVideoPlayer::NotifyAudioUpdate()
   contentEntry["channels"] = info.channels;
   contentEntry["codec"] = info.codecDesc;
   contentEntry["isdefault"] = (info.flags & StreamFlags::FLAG_DEFAULT) != 0;
-  contentEntry["isimpaired"] = (info.flags & StreamFlags::FLAG_HEARING_IMPAIRED) != 0;
+  contentEntry["isimpaired"] = (info.flags & StreamFlags::FLAG_VISUAL_IMPAIRED) != 0;
   contentEntry["isoriginal"] = (info.flags & StreamFlags::FLAG_ORIGINAL) != 0;
   contentEntry["language"] = info.language.ToString();
   contentEntry["name"] = info.name;

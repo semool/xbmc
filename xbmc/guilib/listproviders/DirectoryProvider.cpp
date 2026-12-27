@@ -53,6 +53,8 @@
 #include <utility>
 #include <variant>
 
+#include <tinyxml2.h>
+
 using namespace XFILE;
 using namespace KODI;
 using namespace KODI::MESSAGING;
@@ -390,7 +392,7 @@ private:
 };
 } // unnamed namespace
 
-CDirectoryProvider::CDirectoryProvider(const TiXmlElement* element, int parentID)
+CDirectoryProvider::CDirectoryProvider(const tinyxml2::XMLElement* element, int parentID)
   : IListProvider(parentID),
     m_nextJobTimer(this)
 {
@@ -417,7 +419,7 @@ CDirectoryProvider::CDirectoryProvider(const TiXmlElement* element, int parentID
     if (browse)
       m_browse.SetLabel(browse, "", parentID);
 
-    m_url.SetLabel(element->FirstChild()->ValueStr(), "", parentID);
+    m_url.SetLabel(element->FirstChild()->Value(), "", parentID);
   }
 }
 
@@ -689,10 +691,11 @@ bool CDirectoryProvider::OnClick(const std::shared_ptr<CGUIListItem>& item)
   }
 
   // exec the execute string for the original (!) item
-  CFileItem fileItem{*std::static_pointer_cast<CFileItem>(item)};
-
-  if (fileItem.HasProperty("node.target_url"))
-    fileItem.SetPath(fileItem.GetProperty("node.target_url").asString());
+  const CFileItem& originalItem{*std::static_pointer_cast<CFileItem>(item)};
+  const CFileItem fileItem{originalItem,
+                           originalItem.HasProperty("node.target_url")
+                               ? originalItem.GetProperty("node.target_url").asString()
+                               : originalItem.GetPath()};
 
   return CGUIBuiltinsUtils::ExecuteAction({fileItem, GetTarget(fileItem)}, targetItem);
 }

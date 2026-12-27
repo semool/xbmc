@@ -530,17 +530,19 @@ bool CBlurayDirectory::GetPlaylistsInformation(const CURL& url,
 
       ProcessPlaylist(playlists, titleInfo, clips);
 
-      CLog::LogF(LOGDEBUG, "Playlist {}, Duration {}, Langs {}, Subs {}, Clips {} ", playlist,
-                 title->GetVideoInfoTag()->GetDuration(), titleInfo.languages,
-                 LanguagesOf(titleInfo.pgStreams), fmt::join(titleInfo.clips, ","));
+      CLog::LogF(LOGDEBUG,
+                 "Playlist {}, Duration {}, Langs {}, Subs {}, Clips {}, Continuous joins {}",
+                 playlist, title->GetVideoInfoTag()->GetDuration(), titleInfo.languages,
+                 LanguagesOf(titleInfo.pgStreams), fmt::join(titleInfo.clips, ","),
+                 titleInfo.continuousJoins);
     }
 
     // List clip info (automatically sorted as map)
     for (const auto& c : clips)
     {
       const auto& [clip, clipInformation] = c;
-      CLog::LogF(LOGDEBUG, "Clip {:d} duration {:d} - playlists {}", clip,
-                 clipInformation.duration.count() / 1000,
+      CLog::LogF(LOGDEBUG, "Clip {:d} duration {:.3f} - playlists {}", clip,
+                 std::chrono::duration<double>(clipInformation.duration).count(),
                  fmt::join(clipInformation.playlists, ","));
     }
 
@@ -953,7 +955,7 @@ bool CBlurayDirectory::GetDirectory(const CURL& url, CFileItemList& items)
   // (so properly recognised in cache as bluray:// files for CFile:Exists() etc..)
   CURL url3{m_url};
   const std::string baseFileName{url3.GetFileName()};
-  for (const auto& item : items)
+  for (auto& item : items)
   {
     std::string path{item->GetPath()};
     URIUtils::RemoveSlashAtEnd(path);
@@ -963,12 +965,11 @@ bool CBlurayDirectory::GetDirectory(const CURL& url, CFileItemList& items)
       URIUtils::AddSlashAtEnd(fileName);
 
     url3.SetFileName(URIUtils::AddFileToFolder(baseFileName, fileName));
-    item->SetPath(url3.Get());
+    item = std::make_shared<CFileItem>(*item, url3.Get());
   }
 
   url3.SetFileName("menu");
-  const std::shared_ptr<CFileItem> item{std::make_shared<CFileItem>()};
-  item->SetPath(url3.Get());
+  const std::shared_ptr<CFileItem> item{std::make_shared<CFileItem>(url3.Get(), "")};
   items.Add(item);
 
   return true;

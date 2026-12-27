@@ -12,6 +12,7 @@ set(SOURCES TestFFmpegImage.cpp
             TestGUIFontManager.cpp
             TestGUIFontTTF.cpp
             TestGUIImage.cpp
+            TestGUIIncludes.cpp
             TestGUIPanelContainer.cpp
             TestGUILabel.cpp
             TestGUIListItemLayout.cpp
@@ -20,6 +21,7 @@ set(SOURCES TestFFmpegImage.cpp
             TestLibraryGUIInfo.cpp
             TestGUIWindowAnimations.cpp
             TestGUIWindowOnAction.cpp
+            TestGUIWindowOnMessage.cpp
             TestSkinMapManager.cpp
 )
 

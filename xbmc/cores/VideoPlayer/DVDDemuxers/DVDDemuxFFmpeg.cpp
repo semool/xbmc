@@ -1104,8 +1104,7 @@ double CDVDDemuxFFmpeg::ConvertTimestamp(int64_t pts, int den, int num)
   double timestamp = (double)pts * num / den;
   double starttime = 0.0;
 
-  const std::shared_ptr<CDVDInputStream::IMenus> menuInterface =
-      std::dynamic_pointer_cast<CDVDInputStream::IMenus>(m_pInput);
+  auto* menuInterface = m_pInput->GetIMenus();
   if ((!menuInterface || menuInterface->GetSupportedMenuType() != MenuType::NATIVE) &&
       m_pFormatContext->start_time != static_cast<int64_t>(AV_NOPTS_VALUE))
   {
@@ -1309,7 +1308,11 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
                                               stream->time_base.den);
           pPacket->m_keyFrame = (m_pkt.pkt.flags & AV_PKT_FLAG_KEY) != 0;
 
-          CDVDDemuxUtils::StoreSideData(pPacket, &m_pkt.pkt);
+          if (!keep)
+          {
+            pPacket->pSideData = std::exchange(m_pkt.pkt.side_data, nullptr);
+            pPacket->iSideDataElems = std::exchange(m_pkt.pkt.side_data_elems, 0);
+          }
 
           CDVDInputStream::IDisplayTime* inputStream = m_pInput->GetIDisplayTime();
           if (inputStream)
@@ -1430,6 +1433,12 @@ void CDVDDemuxFFmpeg::FlushInputSeek()
 #endif
 }
 
+bool CDVDDemuxFFmpeg::CanSeek()
+{
+  return m_pInput && (m_pInput->GetIPosTime() || m_pInput->Seek(0, DVDSTREAM_SEEK_POSSIBLE) ||
+                      m_pInput->IsStreamType(DVDSTREAM_TYPE_FFMPEG));
+}
+
 bool CDVDDemuxFFmpeg::SeekTime(double time, bool backwards, double* startpts)
 {
   m_seekPosition.reset();
@@ -1461,7 +1470,7 @@ bool CDVDDemuxFFmpeg::SeekTime(double time, bool backwards, double* startpts)
     return true;
   }
 
-  if (!m_pInput->Seek(0, DVDSTREAM_SEEK_POSSIBLE) && !m_pInput->IsStreamType(DVDSTREAM_TYPE_FFMPEG))
+  if (!CanSeek())
   {
     CLog::Log(LOGDEBUG, "{} - input stream reports it is not seekable", __FUNCTION__);
     return false;
@@ -2351,6 +2360,19 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
       if (pStream->id == 0x1015)
       {
         CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream - discarding Dolby Vision stream");
+        pStream->discard = AVDISCARD_ALL;
+        delete stream;
+        return nullptr;
+      }
+
+      // Menus are drawn by libbluray, which reads the interactive graphics stream itself. FFmpeg
+      // has no codec for it and can probe it as audio that never decodes, stalling playback.
+      if (HDMV_PID_IG_FIRST <= pStream->id && pStream->id <= HDMV_PID_IG_LAST)
+      {
+        CLog::Log(LOGDEBUG,
+                  "CDVDDemuxFFmpeg::AddStream - discarding bluray interactive graphics stream "
+                  "0x{:04x}",
+                  pStream->id);
         pStream->discard = AVDISCARD_ALL;
         delete stream;
         return nullptr;

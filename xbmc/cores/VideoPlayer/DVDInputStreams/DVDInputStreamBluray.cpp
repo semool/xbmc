@@ -19,12 +19,15 @@
 #include "language/LangInfo.h"
 #include "language/Language.h"
 #include "language/LanguageTag.h"
+#include "media/MediaType.h"
 #include "resources/ResourcesComponent.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
 #include "utils/Geometry.h"
+#include "utils/ItemProperties.h"
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
+#include "utils/Variant.h"
 #include "utils/XTimeUtils.h"
 #include "utils/log.h"
 #include "video/VideoFileItemClassify.h"
@@ -472,6 +475,33 @@ void CDVDInputStreamBluray::UpdateClipInfo(unsigned int playItem)
               playItem);
 }
 
+void CDVDInputStreamBluray::MarkMenuPlaylist()
+{
+  // BD-J doesn't report its pop-up menus, so only an HDMV title's menus count
+  if (!m_title || m_title->bdj)
+    return;
+
+  // The menu can open after its playlist was recorded
+  std::unique_lock lock(m_statesLock);
+  const bool playlistRecorded{m_titleInfo && !m_playedPlaylists.empty() &&
+                              m_playedPlaylists.back().playlist ==
+                                  static_cast<int>(m_titleInfo->playlist)};
+
+  // Playlists played before the first menu are taken as warnings and trailers, so once a possible
+  // main title has played without a menu, later menus aren't counted
+  const auto before{playlistRecorded ? std::prev(m_playedPlaylists.end())
+                                     : m_playedPlaylists.end()};
+  if (std::none_of(m_playedPlaylists.begin(), before,
+                   [](const PlaylistInformation& p) { return p.inMenu; }) &&
+      std::any_of(m_playedPlaylists.begin(), before,
+                  [](const PlaylistInformation& p) { return p.duration > MIN_PLAYLIST_DURATION; }))
+    return;
+
+  m_menuPlaylist = true;
+  if (playlistRecorded)
+    m_playedPlaylists.back().inMenu = true;
+}
+
 void CDVDInputStreamBluray::ProcessEvent() {
 
   int pid = -1;
@@ -597,6 +627,7 @@ void CDVDInputStreamBluray::ProcessEvent() {
   case BD_EVENT_PLAYLIST:
     CLog::Log(LOGDEBUG, "CDVDInputStreamBluray - BD_EVENT_PLAYLIST {}", m_event.param);
     m_playlist = m_event.param;
+    m_menuPlaylist = false;
     FreeTitleInfo();
     m_titleInfo = bd_get_playlist_info(m_bd, m_playlist, m_angle);
     break;
@@ -646,7 +677,17 @@ void CDVDInputStreamBluray::ProcessEvent() {
     m_menu = (m_event.param != 0);
     if (!m_menu)
       m_isInMainMenu = false;
+    else if (!m_popupMenu)
+      MarkMenuPlaylist();
     NotifyPlayer(&m_event.param, BD_EVENT_MENU);
+    break;
+
+  case BD_EVENT_POPUP:
+    CLog::Log(LOGDEBUG, "CDVDInputStreamBluray - BD_EVENT_POPUP {}", m_event.param);
+    m_popupMenu = (m_event.param != 0);
+    // A menu that replaces a pop-up menu is reported open before the pop-up menu ends
+    if (!m_popupMenu && m_menu)
+      MarkMenuPlaylist();
     break;
 
   case BD_EVENT_IDLE:
@@ -887,16 +928,24 @@ int CDVDInputStreamBluray::ReadBlocks(uint8_t* buf, int lba, int num_blocks)
   CDVDInputStreamFile* lpstream = m_pstream.get();
   if (!lpstream)
     return -1;
-  int result = -1;
-  int64_t offset = static_cast<int64_t>(lba) * 2048;
+  const int64_t size = static_cast<int64_t>(num_blocks) * 2048;
+  if (size > std::numeric_limits<int>::max())
+    return -1;
   std::unique_lock lock(m_readBlocksLock);
-  if (lpstream->Seek(offset, SEEK_SET) >= 0)
+  if (m_aborted || lpstream->Seek(static_cast<int64_t>(lba) * 2048, SEEK_SET) < 0)
+    return -1;
+
+  // The image is opened with READ_TRUNCATED, so one read may return less than was asked for, as a
+  // network stream does with what has arrived. libbluray takes a short count as a read error.
+  int done = 0;
+  while (done < size && !m_aborted)
   {
-    int64_t size = static_cast<int64_t>(num_blocks) * 2048;
-    if (size <= std::numeric_limits<int>::max())
-      result = lpstream->Read(buf, static_cast<int>(size)) / 2048;
+    const int read = lpstream->Read(buf + done, static_cast<int>(size) - done);
+    if (read <= 0)
+      break;
+    done += read;
   }
-  return result;
+  return done / 2048;
 }
 
 static uint8_t  clamp(double v)
@@ -1557,6 +1606,16 @@ bool CDVDInputStreamBluray::OnMenu()
     return true;
   }
 
+  // A disc that lists no titles, such as a copy of the movie alone, has no menu to show, and
+  // calling its top menu can end playback
+  const BLURAY_DISC_INFO* discInfo{bd_get_disc_info(m_bd)};
+  if (discInfo && discInfo->num_titles == 0)
+  {
+    CLog::Log(LOGDEBUG,
+              "CDVDInputStreamBluray::OnMenu - popup failed, and the disc lists no titles");
+    return false;
+  }
+
   CLog::Log(LOGDEBUG, "CDVDInputStreamBluray::OnMenu - popup failed, trying root");
 
   if (bd_user_input(m_bd, -1, BD_VK_ROOT_MENU) >= 0)
@@ -1629,12 +1688,16 @@ void CDVDInputStreamBluray::SetupPlayerSettings()
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_REGION_CODE, static_cast<uint32_t>(region));
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PARENTAL, 99);
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_3D_CAP, 0xffffffff);
-#if (BLURAY_VERSION >= BLURAY_VERSION_CODE(1, 0, 2))
+#if (BLURAY_VERSION >= BLURAY_VERSION_CODE(1, 0, 2)) && \
+    (BLURAY_VERSION < BLURAY_VERSION_CODE(1, 1, 0))
+  // libbluray 1.0.2 does not switch a UHD disc to the UHD profile itself
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PLAYER_PROFILE, BLURAY_PLAYER_PROFILE_6_v3_1);
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_UHD_CAP, 0xffffffff);
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_UHD_DISPLAY_CAP, 0xffffffff);
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_HDR_PREFERENCE, 0xffffffff);
 #else
+  // A 3D player, whose display is left 2D, so that a 3D disc plays in 2D. From 1.1.0 libbluray
+  // switches a UHD disc to the UHD profile itself.
   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PLAYER_PROFILE, BLURAY_PLAYER_PROFILE_5_v2_4);
 #endif
 
@@ -1730,10 +1793,15 @@ void CDVDInputStreamBluray::SaveCurrentState(const CStreamDetails& details)
   if (!m_titleInfo)
     return;
 
+  // libbluray reports a menu only when it opens or closes, so a playlist that follows one with a
+  // menu open, and loads its own menu graphics at once, reports nothing
+  if (m_menu && !m_popupMenu && !m_menuPlaylist)
+    MarkMenuPlaylist();
+
   // Details for this playlist
   SavePlaylistDetails(m_playedPlaylists, m_startWatchTime,
                       {.playlist = static_cast<int>(m_titleInfo->playlist),
-                       .inMenu = m_isInMainMenu,
+                       .inMenu = m_isInMainMenu || m_menuPlaylist,
                        .duration = std::chrono::milliseconds(GetTotalTime()),
                        .details = details});
 
@@ -1751,8 +1819,22 @@ CDVDInputStream::UpdateState CDVDInputStreamBluray::UpdateItemFromSavedStates(CF
   if (item.HasVideoInfoTag())
     SaveCurrentState(item.GetVideoInfoTag()->m_streamDetails);
 
-  return UpdateItemFromPlaylistDetails(DVDSTREAM_TYPE_BLURAY, m_playedPlaylists, item, time,
-                                       closed);
+  // Without a menu to have gone back to, nothing has played at the start (eg. stopped while opening)
+  if (!m_navmode && time < 1.0)
+    return UpdateState::NOT_PLAYED;
+
+  // A playlist that is the item itself (eg. a short episode or extra) is what played, however short.
+  // One picked from the disc for the item is not, as it could be a trailer picked for a movie. That
+  // is saved as the movie's file, so a library movie is not either.
+  const std::string path{item.GetDynPath()};
+  const bool isMovie{item.HasVideoInfoTag() &&
+                     item.GetVideoInfoTag()->GetMediaType() == MEDIA::TYPE::MOVIE};
+  const bool isOwnPlaylist{!isMovie && URIUtils::HasExtension(path, ".mpls") &&
+                           item.GetProperty(ITEM::PROPERTY::UNRESOLVED_PATH).asString(path) ==
+                               path};
+
+  return UpdateItemFromPlaylistDetails(DVDSTREAM_TYPE_BLURAY, m_playedPlaylists, item, time, closed,
+                                       isOwnPlaylist ? 0min : MIN_PLAYLIST_DURATION);
 }
 
 void CDVDInputStreamBluray::UpdateStack(CFileItem& item)

@@ -8,6 +8,7 @@ set(SOURCES TestAddonsPaths.cpp
             TestDiscDirectoryHelper.cpp
             TestFile.cpp
             TestFileCache.cpp
+            TestFileDirectoryFactory.cpp
             TestFileFactory.cpp
             TestFTPParse.cpp
             TestLibraryPaths.cpp
@@ -42,6 +43,7 @@ endif()
 
 if(TARGET ${APP_NAME_LC}::MicroHttpd)
   list(APPEND SOURCES TestHTTPDirectory.cpp
+                      TestCurlFileSeek.cpp
                       TestCurlHttpClientNetwork.cpp)
 endif()
 

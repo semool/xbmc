@@ -680,8 +680,7 @@ bool ChooseDiscPlaylist(CFileItem& item)
 
 void NotifyItemPathChanged(const CFileItem& item, const std::string& oldPath, int oldFileId)
 {
-  CFileItem oldItem{item};
-  oldItem.SetPath(oldPath);
+  CFileItem oldItem{item, oldPath};
   if (oldFileId > 0 && item.HasVideoInfoTag() && item.GetVideoInfoTag()->m_iFileId != oldFileId)
     oldItem.SetProperty(ITEM::PROPERTY::REPLACED_FILE_ID, oldFileId);
   CGUIMessage msg{GUI_MSG_NOTIFY_ALL,
@@ -715,7 +714,11 @@ void MakeVideoSettingsDefault(const std::function<void(CVideoSettings&)>& forget
   const auto appPlayer{CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()};
   CVideoSettings& defaults{CMediaSettings::GetInstance().GetDefaultVideoSettings()};
   defaults = appPlayer->GetVideoSettings();
-  forget(defaults);
+  defaults.m_isDefaultVideoSettings = true;
+  defaults.m_AudioStream = -1;
+  defaults.m_SubtitleStream = -1;
+  if (forget)
+    forget(defaults);
   CServiceBroker::GetSettingsComponent()->GetSettings()->Save();
 }
 
