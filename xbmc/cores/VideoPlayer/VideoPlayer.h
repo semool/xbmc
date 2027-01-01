@@ -43,6 +43,7 @@ struct SPlayerState
   {
     timestamp = 0;
     time = 0;
+    timeInFile = 0;
     startTime = 0;
     timeMin = 0;
     timeMax = 0;
@@ -74,6 +75,8 @@ struct SPlayerState
   double time_offset;       // difference between time and pts
 
   double time;              // current playback time
+  // current playback time, EDL cuts included
+  double timeInFile;
   double timeMax;
   double timeMin;
   time_t startTime;
@@ -766,10 +769,12 @@ protected:
       iDVDStillTime = std::chrono::milliseconds::zero();
       iDVDStillStartTime = {};
       syncClock = false;
+      seekFlushed = false;
     }
 
     int state;                // current dvdstate
     bool syncClock;
+    bool seekFlushed; // players were flushed for a jump by the disc program
     std::chrono::milliseconds
         iDVDStillTime; // total time in ticks we should display the still before continuing
     std::chrono::time_point<std::chrono::steady_clock>
